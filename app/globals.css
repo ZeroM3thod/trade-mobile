@@ -13,8 +13,30 @@
   --color-text-muted: #9AA48D;
   --color-text-dim: #6E7860;
   --color-text-dark: #232B18;
-  --color-frame: #1C1A24;
   --color-red-loss: #E55858;
+
+  /* Semantic tokens (shadcn-style) mapped onto the olive palette —
+     required by the beUI motion components. */
+  --color-background: #2E3725;
+  --color-foreground: #F1F4EB;
+  --color-card: #3A442F;
+  --color-card-foreground: #F1F4EB;
+  --color-popover: #3C462F;
+  --color-popover-foreground: #F1F4EB;
+  --color-primary: #C9F53A;
+  --color-primary-foreground: #232B18;
+  --color-secondary: #3C462F;
+  --color-secondary-foreground: #F1F4EB;
+  --color-muted: #3A442F;
+  --color-muted-foreground: #9AA48D;
+  --color-accent: #3C462F;
+  --color-accent-foreground: #F1F4EB;
+  --color-destructive: #E55858;
+  --color-destructive-foreground: #F1F4EB;
+  --color-border: #46513C;
+  --color-input: #46513C;
+  --color-ring: #C9F53A;
+
   --font-sans: "Inter", "SF Pro Display", system-ui, -apple-system, sans-serif;
 }
 
@@ -27,7 +49,7 @@
   html, body {
     margin: 0;
     padding: 0;
-    background: #0d0f0a;
+    background: #2E3725;
     color: var(--color-text-primary);
     font-family: var(--font-sans);
   }
