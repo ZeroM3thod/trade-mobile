@@ -1,225 +1,608 @@
 "use client";
 
-import { PhoneFrame, StatusBar, HomeIndicator, BottomNav } from "@/components/PhoneShell";
-import { Sparkline } from "@/components/Charts";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import {
+  ArrowDownToLine, ArrowUpFromLine, ChevronRight, Download,
+  Gift, Landmark, RotateCcw, ShieldCheck, Smartphone, TrendingUp, Wallet,
+} from "lucide-react";
+import { AppShell, PageSkeleton } from "@/components/AppShell";
+import { BottomSheet } from "@/components/motion/bottom-sheet";
+import { OTPInput } from "@/components/motion/otp-input";
+import { AnimatedQrCode } from "@/components/motion/qr-code";
+import { useStore, fmtMoney, fmtDate, type Transaction, type TxType } from "@/lib/store";
 
-export default function AssetsPage() {
+/* Deposit methods — admin-configured per country (Bangladesh profile). */
+const DEPOSIT_METHODS = [
+  { id: "bkash", name: "bKash", icon: <Smartphone size={16} className="text-volt" />, min: 5, max: 50000, feePct: 0, time: "Instant", kind: "gateway" },
+  { id: "nagad", name: "Nagad", icon: <Smartphone size={16} className="text-volt" />, min: 5, max: 50000, feePct: 0, time: "Instant", kind: "gateway" },
+  { id: "card", name: "Bank card", icon: <Landmark size={16} className="text-volt" />, min: 10, max: 100000, feePct: 1.5, time: "Up to 1 hour", kind: "gateway" },
+  { id: "usdt", name: "USDT · TRC20", icon: <Wallet size={16} className="text-volt" />, min: 10, max: 1000000, feePct: 0, time: "3 network confirmations", kind: "crypto" },
+];
+
+const WITHDRAW_METHODS = [
+  { id: "bkash", name: "bKash · 01***442", label: "bKash", min: 10, max: 25000, feePct: 0.9 },
+  { id: "nagad", name: "Nagad · 01***773", label: "Nagad", min: 10, max: 25000, feePct: 0.9 },
+  { id: "bank", name: "City Bank ****8841", label: "Bank transfer", min: 20, max: 100000, feePct: 0 },
+];
+
+const TYPE_FILTERS: { id: "all" | TxType; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "deposit", label: "Deposits" },
+  { id: "withdrawal", label: "Withdrawals" },
+  { id: "trade-stake", label: "Trades" },
+  { id: "referral", label: "Referral" },
+];
+
+const CRYPTO_ADDRESS = "TWd6yzF8QzKbNk9GhR3VWnTQjq2XU1Leb";
+
+export default function WalletPage() {
   return (
-    <PhoneFrame>
-      <div className="absolute inset-0 flex flex-col bg-olive-bg overflow-hidden">
-        <StatusBar />
+    <Suspense fallback={null}>
+      <WalletInner />
+    </Suspense>
+  );
+}
 
-        {/* Header: back / search / wallet */}
-        <div className="flex items-center justify-between px-7 pt-3">
-          <a href="/" className="w-10 h-10 rounded-full bg-cream flex items-center justify-center">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#232B18" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M15 18l-6-6 6-6"/>
-            </svg>
-          </a>
-          <div className="flex gap-2.5">
-            <button className="w-10 h-10 rounded-full bg-cream flex items-center justify-center">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#232B18" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="11" cy="11" r="7"/>
-                <path d="M21 21l-4.3-4.3"/>
-              </svg>
-            </button>
-            <button className="w-10 h-10 rounded-full bg-cream flex items-center justify-center">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#232B18" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="6" width="18" height="13" rx="2"/>
-                <path d="M3 10h18M8 15h2"/>
-              </svg>
-            </button>
+function WalletInner() {
+  const s = useStore();
+  const params = useSearchParams();
+  const [flow, setFlow] = useState<null | "deposit" | "withdraw">(null);
+  const [detail, setDetail] = useState<Transaction | null>(null);
+  const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]["id"]>("all");
+  const [range, setRange] = useState<"all" | "7d" | "30d">("all");
+
+  /* deep links: ?flow=deposit | withdraw */
+  useEffect(() => {
+    const f = params.get("flow");
+    if (f === "deposit" || f === "withdraw") {
+      setFlow(f);
+      window.history.replaceState(null, "", "/assets");
+    }
+  }, [params]);
+
+  const total = s.available + s.inTrades;
+  const hide = s.balanceHidden;
+  const m = (v: number) => (hide ? "••••" : `$${fmtMoney(v)}`);
+
+  const filtered = useMemo(() => s.transactions.filter((t) => t.accountId === s.accountId).filter((t) => {
+    if (typeFilter === "all") return true;
+    if (typeFilter === "trade-stake") return t.type === "trade-stake" || t.type === "trade-payout" || t.type === "refund";
+    return t.type === typeFilter;
+  }).filter((t) => {
+    if (range === "all") return true;
+    const cutoff = Date.now() - (range === "7d" ? 7 : 30) * 24 * 3600_000;
+    return t.createdAt >= cutoff;
+  }), [s.transactions, s.accountId, typeFilter, range]);
+
+  const exportCsv = () => {
+    const header = "date,type,title,amount,status,reference";
+    const rows = filtered.map((t) => [new Date(t.createdAt).toISOString(), t.type, `"${t.title}"`, t.amount, t.status, t.reference].join(","));
+    const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `transactions-${range}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    s.showToast("CSV exported", "success");
+  };
+
+  const iconFor = (t: Transaction) => {
+    const cls = "w-9 h-9 rounded-full flex items-center justify-center shrink-0";
+    switch (t.type) {
+      case "deposit": return <div className={`${cls} bg-volt/15`}><ArrowDownToLine size={15} className="text-volt" /></div>;
+      case "withdrawal": return <div className={`${cls} bg-red-loss/15`}><ArrowUpFromLine size={15} className="text-red-loss" /></div>;
+      case "trade-stake": return <div className={`${cls} bg-olive-bg/60`}><TrendingUp size={15} className="text-text-muted" /></div>;
+      case "trade-payout": return <div className={`${cls} bg-volt/15`}><ArrowDownToLine size={15} className="text-volt" /></div>;
+      case "refund": return <div className={`${cls} bg-cream/10`}><RotateCcw size={15} className="text-cream" /></div>;
+      case "referral": return <div className={`${cls} bg-volt/15`}><Gift size={15} className="text-volt" /></div>;
+    }
+  };
+
+  if (!s.ready) {
+    return (
+      <AppShell active={1} headerSubtitle="Wallet">
+        <PageSkeleton rows={7} />
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell active={1} headerSubtitle="Wallet">
+      {/* 1 — Balance breakdown card */}
+      <div className="px-5">
+        <div className="rounded-[22px] bg-olive-card border border-cream/8 p-5">
+          <div className="flex items-baseline justify-between">
+            <span className="text-[11px] text-text-muted font-medium uppercase tracking-wide">Total balance</span>
+            <span className="text-[11px] text-text-muted tabular-nums">≈ ৳{hide ? "••••" : fmtMoney(total * 118.5, 0)}</span>
+          </div>
+          <div className="text-[32px] leading-tight font-bold text-text-primary tabular-nums mt-1">{m(total)}</div>
+
+          <div className="mt-4 rounded-2xl bg-olive-bg/50 divide-y divide-border/40 overflow-hidden">
+            <Row label="Available" value={m(s.available)} />
+            <Row label="In trades" value={m(s.inTrades)} href="/stock?tab=open" />
+            <Row label="Pending withdrawal" value={m(s.pendingWithdrawal)} />
+            <Row label="Referral earnings (lifetime)" value={m(s.referral.lifetimeEarned)} href="/refer" accent />
           </div>
         </div>
 
-        {/* Balance block */}
-        <div className="px-7 pt-4 flex items-start justify-between">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <div className="w-6 h-6 rounded-full bg-cream/15 flex items-center justify-center">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-                  <circle cx="12" cy="12" r="9" fill="#C9F53A" opacity="0.25"/>
-                  <circle cx="12" cy="12" r="6" fill="none" stroke="#C9F53A" strokeWidth="2"/>
-                  <path d="M12 8v8M9.5 10h4a1.5 1.5 0 0 1 0 3h-3a1.5 1.5 0 0 0 0 3h4" stroke="#232B18" strokeWidth="1.4" fill="none" strokeLinecap="round"/>
-                </svg>
-              </div>
-              <span className="text-[12px] text-text-muted font-medium">Portfolio Balance</span>
-            </div>
-            <div className="text-[36px] leading-none font-bold text-text-primary tabular-nums tracking-tight">
-              $18,908.00
-            </div>
-          </div>
-          {/* November dropdown */}
-          <button className="bg-volt text-text-dark rounded-full pl-3 pr-2 py-1.5 flex items-center gap-1.5 text-[12px] font-semibold mt-2">
-            November
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M6 9l6 6 6-6"/>
-            </svg>
+        {/* quick actions */}
+        <div className="mt-4 grid grid-cols-2 gap-3">
+          <button
+            onClick={() => setFlow("deposit")}
+            disabled={s.accountId === "demo"}
+            className="rounded-2xl bg-volt text-text-dark py-3.5 flex items-center justify-center gap-2 text-[14px] font-semibold shadow-[0_6px_18px_-6px_rgba(201,245,58,0.5)] disabled:opacity-40"
+          >
+            <ArrowDownToLine size={16} /> Deposit
+          </button>
+          <button
+            onClick={() => setFlow("withdraw")}
+            className="rounded-2xl bg-cream text-text-dark py-3.5 flex items-center justify-center gap-2 text-[14px] font-semibold"
+          >
+            <ArrowUpFromLine size={16} /> Withdraw
+          </button>
+        </div>
+        {s.accountId === "demo" && (
+          <p className="mt-2 text-[11px] text-text-dim text-center">
+            Demo account — deposits are disabled. <button onClick={() => s.setAccountId("real")} className="text-volt font-semibold">Switch to Real</button>
+          </p>
+        )}
+      </div>
+
+      {/* 4 — Transaction history */}
+      <div className="px-5 mt-5 mb-6">
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-[16px] font-bold text-text-primary">Transactions</h2>
+          <button onClick={exportCsv} className="flex items-center gap-1 text-[12px] text-volt font-semibold">
+            <Download size={13} /> Export CSV
           </button>
         </div>
 
-        {/* Action panel */}
-        <div className="px-5 mt-5">
-          <div className="bg-olive-card2 rounded-[18px] py-4 flex items-center">
-            <ActionButton
-              label="Buy / Sell"
-              icon={
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#F1F4EB" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="9"/>
-                  <path d="M8 12h8M12 8v8"/>
-                </svg>
-              }
-            />
-            <Divider />
-            <ActionButton
-              label="Transfers"
-              icon={
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#F1F4EB" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 19V5M5 12l7-7 7 7"/>
-                </svg>
-              }
-            />
-            <Divider />
-            <ActionButton
-              label="Exchange"
-              icon={
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#F1F4EB" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M16 3l4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16"/>
-                </svg>
-              }
-            />
-          </div>
+        {/* type filter pills */}
+        <div className="flex gap-2 overflow-x-auto no-scrollbar pb-2 -mx-1 px-1">
+          {TYPE_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              onClick={() => setTypeFilter(f.id)}
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12px] font-semibold border ${
+                typeFilter === f.id ? "bg-volt text-text-dark border-volt" : "bg-olive-card text-text-muted border-border"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+        {/* date range */}
+        <div className="flex gap-2 mb-3">
+          {(["7d", "30d", "all"] as const).map((r) => (
+            <button
+              key={r}
+              onClick={() => setRange(r)}
+              className={`rounded-full px-3 py-1 text-[11px] font-medium border ${
+                range === r ? "bg-olive-card2 text-text-primary border-cream/20" : "bg-olive-card/60 text-text-dim border-transparent"
+              }`}
+            >
+              {r === "all" ? "All time" : r === "7d" ? "Last 7 days" : "Last 30 days"}
+            </button>
+          ))}
         </div>
 
-        {/* Your Assets header */}
-        <div className="px-7 mt-5 flex items-center justify-between">
-          <h2 className="text-[18px] font-bold text-text-primary">Your Assets</h2>
-          <button className="text-[12px] text-text-muted font-medium">View all</button>
-        </div>
-
-        {/* Asset cards */}
-        <div className="px-5 mt-3 flex flex-col gap-3 overflow-y-auto no-scrollbar pb-24">
-          {/* AAPL — volt green card */}
-          <AssetCard
-            variant="volt"
-            ticker="AAPL"
-            shares="0.6789 shares"
-            change="+4,56%"
-            period="Per year"
-            value="$149.66"
-            profit="$66.20"
-            logo={
-              <div className="w-9 h-9 rounded-full bg-text-dark flex items-center justify-center">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff">
-                  <path d="M17.05 12.04c-.03 3.07 2.5 4.27 2.52 4.28-.02.07-.4 1.37-1.32 2.71-.8 1.16-1.62 2.32-2.93 2.34-1.28.02-1.69-.75-3.15-.75-1.46 0-1.92.73-3.13.77-1.26.05-2.22-1.24-3.03-2.4-1.65-2.39-2.91-6.76-1.22-9.71.84-1.46 2.35-2.38 3.98-2.4 1.24-.02 2.41.83 3.16.83.75 0 2.17-1.03 3.65-.88.62.03 2.37.25 3.49 1.89-.09.06-2.08 1.22-2.06 3.62M14.63 7.6c.68-.83 1.14-1.97 1.01-3.12-.98.04-2.18.66-2.89 1.48-.63.73-1.19 1.9-1.04 3.02 1.1.08 2.23-.56 2.92-1.38"/>
-                </svg>
+        <div className="rounded-[18px] bg-olive-card border border-cream/8 divide-y divide-border/40">
+          {filtered.length === 0 && (
+            <div className="px-4 py-8 text-center text-[12px] text-text-muted">No transactions in this filter</div>
+          )}
+          {filtered.slice(0, 30).map((t) => (
+            <button key={t.id} onClick={() => setDetail(t)} className="w-full flex items-center gap-3 px-4 py-3 text-left active:bg-olive-card2">
+              {iconFor(t)}
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-medium text-text-primary truncate">{t.title}</div>
+                <div className="text-[10px] text-text-muted">{fmtDate(t.createdAt)}</div>
               </div>
-            }
-          />
-
-          {/* SBUX — cream card */}
-          <AssetCard
-            variant="cream"
-            ticker="SBUX"
-            shares="0.4567 shares"
-            change="+8.88%"
-            period="Per year"
-            value="$562.00"
-            profit="$88.80"
-            logo={
-              <div className="w-9 h-9 rounded-full bg-[#00704A] flex items-center justify-center">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff">
-                  <circle cx="12" cy="12" r="10" opacity="0.9"/>
-                  <path d="M12 6c-2 0-3.5 1.5-3.5 3.5 0 1 .4 1.8 1 2.3-1 .5-1.7 1.4-1.7 2.5 0 1.6 1.5 3 3.5 3" stroke="#00704A" strokeWidth="1.4" fill="none"/>
-                </svg>
+              <div className="text-right shrink-0">
+                <div className={`text-[13px] font-bold tabular-nums ${t.amount >= 0 ? "text-volt" : "text-text-primary"}`}>
+                  {t.amount >= 0 ? "+" : "−"}{hide ? "••" : `$${fmtMoney(Math.abs(t.amount))}`}
+                </div>
+                <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-semibold capitalize ${
+                  t.status === "completed" ? "bg-volt/15 text-volt" : t.status === "pending" ? "bg-cream/10 text-cream" : "bg-red-loss/15 text-red-loss"
+                }`}>
+                  {t.status}
+                </span>
               </div>
-            }
-          />
+            </button>
+          ))}
         </div>
-
-        <BottomNav active={2} />
-        <HomeIndicator />
       </div>
-    </PhoneFrame>
+
+      <DepositSheet open={flow === "deposit"} onClose={() => setFlow(null)} />
+      <WithdrawSheet open={flow === "withdraw"} onClose={() => setFlow(null)} />
+      <TxDetailSheet tx={detail} onClose={() => setDetail(null)} />
+    </AppShell>
   );
 }
 
-function Divider() {
-  return <div className="w-px h-8 bg-cream/10" />;
-}
-
-function ActionButton({ label, icon }: { label: string; icon: React.ReactNode }) {
+function Row({ label, value, href, accent }: { label: string; value: string; href?: string; accent?: boolean }) {
+  if (href) {
+    return (
+      <Link href={href} className="block active:bg-olive-card2">
+        <div className="flex items-center justify-between px-4 py-3">
+          <span className="text-[12px] text-text-muted">{label}</span>
+          <span className="flex items-center gap-1">
+            <span className={`text-[13px] font-semibold tabular-nums ${accent ? "text-volt" : "text-text-primary"}`}>{value}</span>
+            <ChevronRight size={13} className="text-text-dim" />
+          </span>
+        </div>
+      </Link>
+    );
+  }
   return (
-    <button className="flex-1 flex flex-col items-center gap-1.5">
-      <div className="w-9 h-9 rounded-full bg-cream/8 border border-cream/10 flex items-center justify-center">
-        {icon}
-      </div>
-      <span className="text-[11px] font-medium text-text-primary">{label}</span>
-    </button>
+    <div className="flex items-center justify-between px-4 py-3">
+      <span className="text-[12px] text-text-muted">{label}</span>
+      <span className={`text-[13px] font-semibold tabular-nums ${accent ? "text-volt" : "text-text-primary"}`}>{value}</span>
+    </div>
   );
 }
 
-function AssetCard({
-  variant,
-  ticker,
-  shares,
-  change,
-  period,
-  value,
-  profit,
-  logo,
-}: {
-  variant: "volt" | "cream";
-  ticker: string;
-  shares: string;
-  change: string;
-  period: string;
-  value: string;
-  profit: string;
-  logo: React.ReactNode;
-}) {
-  const cardBg = variant === "volt" ? "bg-volt" : "bg-cream";
-  const textMain = variant === "volt" ? "text-text-dark" : "text-text-dark";
-  const textSub = variant === "volt" ? "text-text-dark/70" : "text-text-dark/70";
-  const labelColor = variant === "volt" ? "text-text-dark/60" : "text-text-dark/60";
-  const sparkVariant = variant === "volt" ? "dark" : "light";
+/* ------------------------------------------------------------------ */
+/* Deposit flow — 4 steps                                              */
+/* ------------------------------------------------------------------ */
+
+function DepositSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const s = useStore();
+  const [step, setStep] = useState(0);
+  const [method, setMethod] = useState(DEPOSIT_METHODS[0]);
+  const [amount, setAmount] = useState(50);
+
+  useEffect(() => {
+    if (open) {
+      setStep(0);
+      setMethod(DEPOSIT_METHODS[0]);
+      setAmount(50);
+    }
+  }, [open]);
+
+  const fee = +(amount * method.feePct / 100).toFixed(2);
+  const credited = +(amount - fee).toFixed(2);
+  const chips = [10, 25, 50, 100, 500];
 
   return (
-    <div className={`${cardBg} rounded-[18px] p-4`}>
-      {/* header row */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          {logo}
-          <div className="leading-tight">
-            <div className="text-[15px] font-bold text-text-dark">{ticker}</div>
-            <div className="text-[11px] text-text-dark/70 tabular-nums">{shares}</div>
+    <BottomSheet
+      open={open}
+      onOpenChange={(v) => !v && onClose()}
+      snapPoints={[0.85]}
+      title={step === 3 ? "Deposit status" : "Deposit"}
+      description={["Choose a method", "Enter amount", "Instructions", ""][step]}
+    >
+      <div className="px-1">
+        {step < 3 && (
+          <div className="flex items-center gap-2 mb-4">
+            {["Method", "Amount", "Instructions"].map((label, i) => (
+              <div key={label} className="flex items-center gap-2 flex-1">
+                <span className={`w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center ${i <= step ? "bg-volt text-text-dark" : "bg-olive-bg text-text-dim"}`}>{i + 1}</span>
+                <span className={`text-[11px] ${i <= step ? "text-text-primary font-semibold" : "text-text-dim"}`}>{label}</span>
+                {i < 2 && <span className="flex-1 h-px bg-border" />}
+              </div>
+            ))}
           </div>
-        </div>
-        <div className="text-right">
-          <div className="text-[15px] font-bold text-text-dark tabular-nums">{change}</div>
-          <div className="text-[10px] text-text-dark/60">{period}</div>
-        </div>
-      </div>
+        )}
 
-      {/* divider */}
-      <div className="h-px bg-text-dark/10 my-3" />
+        {step === 0 && (
+          <div className="space-y-2">
+            {DEPOSIT_METHODS.map((mt) => (
+              <button
+                key={mt.id}
+                onClick={() => { setMethod(mt); setStep(1); }}
+                className={`w-full flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-left ${method.id === mt.id ? "border-volt/50 bg-volt/10" : "border-border bg-olive-card/60"}`}
+              >
+                <div className="w-9 h-9 rounded-full bg-olive-bg/60 flex items-center justify-center">{mt.icon}</div>
+                <div className="flex-1">
+                  <div className="text-[13px] font-semibold text-text-primary">{mt.name}</div>
+                  <div className="text-[10px] text-text-muted">Min ${mt.min} · Max ${fmtMoney(mt.max, 0)} · {mt.feePct ? `${mt.feePct}% fee` : "No fee"}</div>
+                </div>
+                <span className="text-[10px] text-text-dim">{mt.time}</span>
+              </button>
+            ))}
+            <p className="text-[10px] text-text-dim pt-1">Methods are configured for your country (Bangladesh). Processing times shown are typical.</p>
+          </div>
+        )}
 
-      {/* value / profit row */}
-      <div className="flex items-center justify-between">
-        <div>
-          <div className={`text-[10px] ${labelColor}`}>Portfolio value</div>
-          <div className="text-[16px] font-bold text-text-dark tabular-nums">{value}</div>
-        </div>
-        <div className="text-right">
-          <div className={`text-[10px] ${labelColor}`}>Profits</div>
-          <div className="text-[16px] font-bold text-text-dark tabular-nums">{profit}</div>
-        </div>
-      </div>
+        {step === 1 && (
+          <div>
+            <div className="flex items-center justify-between rounded-2xl bg-olive-card/60 border border-border px-4 py-3">
+              <span className="text-[13px] text-text-muted">{method.name}</span>
+              <div className="flex items-center gap-2">
+                <button onClick={() => setAmount((a) => Math.max(method.min, a - 10))} className="w-8 h-8 rounded-full bg-olive-bg text-text-primary font-bold">−</button>
+                <span className="text-[22px] font-bold text-text-primary tabular-nums">$<input
+                  value={amount}
+                  onChange={(e) => setAmount(Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, "")) || 0))}
+                  inputMode="decimal"
+                  className="w-16 bg-transparent text-right outline-none tabular-nums"
+                /></span>
+                <button onClick={() => setAmount((a) => Math.min(method.max, a + 10))} className="w-8 h-8 rounded-full bg-olive-bg text-text-primary font-bold">+</button>
+              </div>
+            </div>
+            <div className="flex gap-2 mt-3">
+              {chips.map((c) => (
+                <button key={c} onClick={() => setAmount(c)} className={`flex-1 rounded-full py-2 text-[12px] font-semibold border ${amount === c ? "bg-volt text-text-dark border-volt" : "bg-olive-card text-text-muted border-border"}`}>
+                  ${c}
+                </button>
+              ))}
+            </div>
+            {amount < method.min && <p className="mt-2 text-[11px] text-red-loss">Minimum for {method.name} is ${method.min}</p>}
+            {amount > method.max && <p className="mt-2 text-[11px] text-red-loss">Maximum for {method.name} is ${fmtMoney(method.max, 0)}</p>}
+            <div className="mt-4 rounded-2xl bg-olive-bg/50 divide-y divide-border/40">
+              <div className="flex justify-between px-4 py-2.5 text-[12px]"><span className="text-text-muted">Fee</span><span className="text-text-primary tabular-nums">${fmtMoney(fee)}</span></div>
+              <div className="flex justify-between px-4 py-2.5 text-[12px]"><span className="text-text-muted">Credited amount</span><span className="text-volt font-bold tabular-nums">${fmtMoney(credited)}</span></div>
+              <div className="flex justify-between px-4 py-2.5 text-[12px]"><span className="text-text-muted">Processing</span><span className="text-text-primary">{method.time}</span></div>
+            </div>
+            <button
+              onClick={() => setStep(2)}
+              disabled={amount < method.min || amount > method.max || amount <= 0}
+              className="mt-4 w-full rounded-2xl bg-volt text-text-dark py-3.5 text-[14px] font-semibold disabled:opacity-40"
+            >
+              Continue
+            </button>
+            <button onClick={() => setStep(0)} className="mt-2 w-full rounded-2xl bg-olive-card/60 border border-border text-text-muted py-3 text-[13px] font-medium">Change method</button>
+          </div>
+        )}
 
-      {/* mini sparkline */}
-      <div className="mt-3">
-        <Sparkline variant={sparkVariant} className="w-full h-8" />
+        {step === 2 && method.kind === "crypto" && (
+          <div className="text-center">
+            <p className="text-[12px] text-text-muted mb-3">Send USDT on the <span className="text-volt font-semibold">TRC20 network only</span> to this address:</p>
+            <div className="rounded-2xl bg-cream p-3 w-max mx-auto">
+              <AnimatedQrCode value={CRYPTO_ADDRESS} shown size={168} ink="#232B18" paper="#EDF1E6" variant="scan" />
+            </div>
+            <div className="mt-3 flex items-center gap-2 rounded-xl bg-olive-card/60 border border-border px-3 py-2.5">
+              <code className="flex-1 text-[10px] text-text-primary truncate">{CRYPTO_ADDRESS}</code>
+              <button onClick={() => { navigator.clipboard?.writeText(CRYPTO_ADDRESS); s.showToast("Address copied", "success"); }} className="text-[11px] font-bold text-volt">Copy</button>
+            </div>
+            <p className="mt-2 text-[10px] text-red-loss">Sending on any other network will result in permanent loss of funds.</p>
+            <button onClick={() => { s.deposit(method.name, amount, fee); setStep(3); }} className="mt-3 w-full rounded-2xl bg-volt text-text-dark py-3.5 text-[14px] font-semibold">
+              I have sent ${fmtMoney(amount)}
+            </button>
+          </div>
+        )}
+
+        {step === 2 && method.kind === "gateway" && (
+          <div>
+            <div className="rounded-2xl bg-olive-card/60 border border-border p-4 text-[12px] text-text-muted space-y-2">
+              <p>You will be redirected to the {method.name} gateway to approve <span className="text-text-primary font-semibold">${fmtMoney(amount)}</span>.</p>
+              <p>Gateway reference: <span className="text-text-primary">GX-{method.id.toUpperCase()}-{Date.now() % 100000}</span></p>
+              <p>After approval you land back here automatically. A transaction entry is created immediately as <span className="text-cream">Pending</span>.</p>
+            </div>
+            <button onClick={() => { s.deposit(method.name, amount, fee); setStep(3); }} className="mt-4 w-full rounded-2xl bg-volt text-text-dark py-3.5 text-[14px] font-semibold">
+              Continue to {method.name}
+            </button>
+          </div>
+        )}
+
+        {step === 3 && (
+          <div className="text-center py-4">
+            {s.accountId === "demo" ? (
+              <>
+                <p className="text-[15px] font-bold text-red-loss">Deposit unavailable</p>
+                <p className="mt-1 text-[12px] text-text-muted">Demo accounts cannot take deposits. Reset the demo balance or switch to Real.</p>
+              </>
+            ) : (
+              <>
+                <div className="w-12 h-12 rounded-full bg-volt/15 mx-auto flex items-center justify-center">
+                  <ShieldCheck size={24} className="text-volt" />
+                </div>
+                <p className="mt-3 text-[15px] font-bold text-text-primary">Deposit pending</p>
+                <p className="mt-1 text-[12px] text-text-muted">${fmtMoney(amount)} via {method.name} · completes within {method.time.toLowerCase()}.</p>
+                <button onClick={onClose} className="mt-4 rounded-full bg-olive-card border border-border text-text-primary text-[13px] font-semibold px-5 py-2.5">
+                  View in transactions
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
+    </BottomSheet>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Withdraw flow — gated by KYC + 2FA                                  */
+/* ------------------------------------------------------------------ */
+
+function WithdrawSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const s = useStore();
+  const [method, setMethod] = useState(WITHDRAW_METHODS[0]);
+  const [amount, setAmount] = useState(50);
+  const [otp, setOtp] = useState("");
+  const [otpStatus, setOtpStatus] = useState<"idle" | "error" | "success">("idle");
+
+  useEffect(() => {
+    if (open) {
+      setMethod(WITHDRAW_METHODS[0]);
+      setAmount(50);
+      setOtp("");
+      setOtpStatus("idle");
+    }
+  }, [open]);
+
+  const gateOk = s.settings.kycVerified && s.settings.twofaEnabled;
+  const fee = +(amount * method.feePct / 100).toFixed(2);
+  const received = +(amount - fee).toFixed(2);
+  const valid = amount >= method.min && amount <= Math.min(method.max, s.available) && amount > 0;
+
+  const submit = () => {
+    if (otp.length < 6) {
+      setOtpStatus("error");
+      return;
+    }
+    const res = s.requestWithdrawal(method.label, amount, fee);
+    if (!res.ok) {
+      s.showToast(res.reason ?? "Withdrawal failed", "error");
+      setOtpStatus("error");
+      return;
+    }
+    setOtpStatus("success");
+    window.setTimeout(onClose, 1000);
+  };
+
+  return (
+    <BottomSheet open={open} onOpenChange={(v) => !v && onClose()} snapPoints={[0.85]} title="Withdraw" description="Available balance is your withdrawal limit">
+      <div className="px-1">
+        {/* gate */}
+        {!gateOk ? (
+          <div>
+            <p className="text-[13px] font-semibold text-text-primary mb-3">Before your first withdrawal:</p>
+            <div className="space-y-2">
+              {!s.settings.kycVerified && (
+                <Link href="/profile?sheet=kyc" onClick={onClose} className="flex items-center gap-3 rounded-2xl border border-border bg-olive-card/60 px-4 py-3.5">
+                  <ShieldCheck size={16} className="text-volt" />
+                  <div className="flex-1">
+                    <div className="text-[13px] font-semibold text-text-primary">Identity verification (KYC)</div>
+                    <div className="text-[11px] text-text-muted">Upload ID front & back + a selfie</div>
+                  </div>
+                  <ChevronRight size={14} className="text-text-dim" />
+                </Link>
+              )}
+              {!s.settings.twofaEnabled && (
+                <Link href="/profile?sheet=security" onClick={onClose} className="flex items-center gap-3 rounded-2xl border border-border bg-olive-card/60 px-4 py-3.5">
+                  <ShieldCheck size={16} className="text-volt" />
+                  <div className="flex-1">
+                    <div className="text-[13px] font-semibold text-text-primary">Two-factor authentication</div>
+                    <div className="text-[11px] text-text-muted">Protect payouts with an OTP layer</div>
+                  </div>
+                  <ChevronRight size={14} className="text-text-dim" />
+                </Link>
+              )}
+            </div>
+            <p className="mt-3 text-[11px] text-text-dim">Withdrawals also follow a 24-hour lock after password or 2FA changes.</p>
+          </div>
+        ) : (
+          <>
+            {/* method */}
+            <p className="text-[11px] text-text-muted mb-2">Whitelisted destination</p>
+            <div className="space-y-2 mb-4">
+              {WITHDRAW_METHODS.map((mt) => (
+                <button key={mt.id} onClick={() => setMethod(mt)} className={`w-full flex items-center gap-3 rounded-2xl border px-4 py-3 text-left ${method.id === mt.id ? "border-volt/50 bg-volt/10" : "border-border bg-olive-card/60"}`}>
+                  <div className="w-8 h-8 rounded-full bg-olive-bg/60 flex items-center justify-center"><Landmark size={14} className="text-volt" /></div>
+                  <div className="flex-1">
+                    <div className="text-[12px] font-semibold text-text-primary">{mt.name}</div>
+                    <div className="text-[10px] text-text-muted">Min ${mt.min} · {mt.feePct ? `${mt.feePct}% fee` : "No fee"}</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {/* amount */}
+            <div className="flex items-center justify-between rounded-2xl bg-olive-card/60 border border-border px-4 py-3">
+              <span className="text-[12px] text-text-muted">Amount</span>
+              <span className="text-[22px] font-bold text-text-primary tabular-nums">$<input
+                value={amount}
+                onChange={(e) => setAmount(Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, "")) || 0))}
+                inputMode="decimal"
+                className="w-20 bg-transparent text-right outline-none tabular-nums"
+              /></span>
+            </div>
+            <div className="flex gap-2 mt-3">
+              {[25, 50, 100].map((c) => (
+                <button key={c} onClick={() => setAmount(c)} className={`flex-1 rounded-full py-2 text-[12px] font-semibold border ${amount === c ? "bg-volt text-text-dark border-volt" : "bg-olive-card text-text-muted border-border"}`}>${c}</button>
+              ))}
+              <button onClick={() => setAmount(Math.floor(s.available))} className="flex-1 rounded-full py-2 text-[12px] font-semibold border bg-olive-card text-text-muted border-border">Max</button>
+            </div>
+            {amount > s.available && <p className="mt-2 text-[11px] text-red-loss">Exceeds available balance — <Link href="/assets?flow=deposit" onClick={onClose} className="underline">deposit</Link></p>}
+
+            <div className="mt-3 rounded-2xl bg-olive-bg/50 divide-y divide-border/40">
+              <div className="flex justify-between px-4 py-2.5 text-[12px]"><span className="text-text-muted">Fee</span><span className="text-text-primary tabular-nums">${fmtMoney(fee)}</span></div>
+              <div className="flex justify-between px-4 py-2.5 text-[12px]"><span className="text-text-muted">You receive</span><span className="text-volt font-bold tabular-nums">${fmtMoney(received)}</span></div>
+            </div>
+
+            {/* 2FA */}
+            <p className="text-[11px] text-text-muted mt-4 mb-1">Confirm with your 2FA code</p>
+            <OTPInput
+              length={6}
+              mask
+              value={otp}
+              onChange={(v) => { setOtp(v); setOtpStatus("idle"); }}
+              onComplete={submit}
+              status={otpStatus}
+              errorMessage="Wrong code — try again"
+              successMessage="Code accepted"
+              hint="Open your authenticator app"
+              aria-label="Two factor code"
+            />
+
+            <button onClick={submit} disabled={!valid || otpStatus === "success"} className="mt-4 w-full rounded-2xl bg-volt text-text-dark py-3.5 text-[14px] font-semibold disabled:opacity-40">
+              Submit withdrawal
+            </button>
+            <p className="mt-2 text-[10px] text-text-dim text-center">Funds move to Pending withdrawal until the request completes. Rejected requests return funds with a reason.</p>
+          </>
+        )}
+      </div>
+    </BottomSheet>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Transaction detail sheet                                            */
+/* ------------------------------------------------------------------ */
+
+function TxDetailSheet({ tx, onClose }: { tx: Transaction | null; onClose: () => void }) {
+  const { trades } = useStore();
+  const trade = tx?.tradeId ? (trades.find((t) => t.id === tx.tradeId) ?? null) : null;
+  return (
+    <BottomSheet open={!!tx} onOpenChange={(v) => !v && onClose()} snapPoints={[0.7]} title="Transaction detail">
+      {tx && (
+        <div className="px-1">
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-11 h-11 rounded-2xl bg-olive-card border border-border flex items-center justify-center">
+              {tx.type === "deposit" ? <ArrowDownToLine size={17} className="text-volt" /> :
+                tx.type === "withdrawal" ? <ArrowUpFromLine size={17} className="text-red-loss" /> :
+                tx.type === "referral" ? <Gift size={17} className="text-volt" /> :
+                <TrendingUp size={17} className="text-text-muted" />}
+            </div>
+            <div className="flex-1">
+              <div className="text-[14px] font-semibold text-text-primary">{tx.title}</div>
+              <div className="text-[11px] text-text-muted">{fmtDate(tx.createdAt)}</div>
+            </div>
+            <div className={`text-[16px] font-bold tabular-nums ${tx.amount >= 0 ? "text-volt" : "text-text-primary"}`}>
+              {tx.amount >= 0 ? "+" : "−"}${fmtMoney(Math.abs(tx.amount))}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-olive-card/60 border border-cream/5 divide-y divide-border/40">
+            <DRow k="Reference ID" v={tx.reference} />
+            {tx.method && <DRow k="Method" v={tx.method} />}
+            {tx.fee != null && tx.fee > 0 && <DRow k="Fee" v={`$${fmtMoney(tx.fee)}`} />}
+            <DRow k="Status" v={tx.status} />
+            <DRow k="Date" v={fmtDate(tx.createdAt)} />
+          </div>
+
+          {/* status timeline */}
+          <div className="mt-4 rounded-2xl bg-olive-bg/50 px-4 py-3">
+            {["Created", "Processing", "Completed"].map((step, i) => {
+              const reached = tx.status === "completed" ? 2 : tx.status === "pending" ? 1 : 0;
+              const failed = tx.status === "failed" && i === 1;
+              return (
+                <div key={step} className="flex items-center gap-2 py-1">
+                  <span className={`w-2 h-2 rounded-full ${failed ? "bg-red-loss" : i <= reached ? "bg-volt" : "bg-border"}`} />
+                  <span className={`text-[11px] ${i <= reached ? "text-text-primary" : "text-text-dim"}`}>{step}{failed ? " → failed" : ""}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          {trade && (
+            <Link href={`/stock?trade=${trade.id}`} onClick={onClose} className="mt-3 block w-full rounded-2xl bg-olive-card/60 border border-border text-text-primary py-3 text-center text-[13px] font-semibold">
+              View trade result
+            </Link>
+          )}
+        </div>
+      )}
+    </BottomSheet>
+  );
+}
+
+function DRow({ k, v }: { k: string; v: string }) {
+  return (
+    <div className="flex items-center justify-between px-4 py-2.5">
+      <span className="text-[12px] text-text-muted">{k}</span>
+      <span className="text-[12px] font-medium text-text-primary tabular-nums capitalize">{v}</span>
     </div>
   );
 }
