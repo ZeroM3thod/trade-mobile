@@ -1,0 +1,40 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --color-olive-bg: #2E3725;
+  --color-olive-dark: #1C2014;
+  --color-olive-card: #3A442F;
+  --color-olive-card2: #3C462F;
+  --color-volt: #C9F53A;
+  --color-volt-bright: #D7F745;
+  --color-cream: #EDF1E6;
+  --color-text-primary: #F1F4EB;
+  --color-text-muted: #9AA48D;
+  --color-text-dim: #6E7860;
+  --color-text-dark: #232B18;
+  --color-frame: #1C1A24;
+  --color-red-loss: #E55858;
+  --font-sans: "Inter", "SF Pro Display", system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  * {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    box-sizing: border-box;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #0d0f0a;
+    color: var(--color-text-primary);
+    font-family: var(--font-sans);
+  }
+}
+
+@layer utilities {
+  .tabular-nums { font-variant-numeric: tabular-nums; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+}
